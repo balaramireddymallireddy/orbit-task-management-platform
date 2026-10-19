@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root { color-scheme: light; }
+  .dark { color-scheme: dark; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    @apply bg-brand-50/60 text-ink-900 antialiased dark:bg-ink-950 dark:text-ink-100;
+  }
+  ::selection { @apply bg-brand-200 text-brand-900; }
+  :focus-visible { @apply outline-2 outline-offset-2 outline-brand-500; }
+}
+
+@layer components {
+  .card { @apply rounded-2xl border border-ink-200/80 bg-white shadow-soft dark:border-ink-800 dark:bg-ink-900; }
+  .input { @apply w-full rounded-xl border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400 focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-500/15 dark:border-ink-700 dark:bg-ink-900 dark:text-ink-100; }
+  .hairline { @apply border-ink-200/70 dark:border-ink-800; }
+  .surface-muted { @apply bg-ink-100/70 dark:bg-ink-900/60; }
+}
+
+@layer components {
+  .legal { @apply text-ink-600 dark:text-ink-300; }
+  .legal h2 { @apply mt-10 mb-3 text-xl font-bold tracking-tight text-ink-900 dark:text-ink-50; }
+  .legal h3 { @apply mt-6 mb-2 text-base font-semibold text-ink-900 dark:text-ink-100; }
+  .legal p { @apply my-3 leading-relaxed; }
+  .legal ul { @apply my-3 list-disc space-y-1.5 pl-5; }
+  .legal ol { @apply my-3 list-decimal space-y-1.5 pl-5; }
+  .legal li { @apply leading-relaxed; }
+  .legal a { @apply font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 transition-colors hover:text-brand-800 dark:text-brand-300 dark:decoration-brand-700 dark:hover:text-brand-200; }
+  .legal strong { @apply font-semibold text-ink-800 dark:text-ink-100; }
+  .legal code { @apply rounded bg-ink-100 px-1.5 py-0.5 text-[0.85em] text-ink-800 dark:bg-ink-800 dark:text-ink-100; }
+  .legal hr { @apply my-8 border-ink-200/70 dark:border-ink-800; }
+
+  .faq-item > summary { @apply cursor-pointer list-none; }
+  .faq-item > summary::-webkit-details-marker { display: none; }
+}
+
+* { scrollbar-width: thin; scrollbar-color: rgba(147,147,166,0.5) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: rgba(147,147,166,0.45); border-radius: 9999px; border: 3px solid transparent; background-clip: content-box; }
+*::-webkit-scrollbar-thumb:hover { background: rgba(13,148,136,0.55); background-clip: content-box; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

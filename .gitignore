@@ -1,0 +1,56 @@
+# Dependencies
+node_modules/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+!**/.env.example
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+*.pcap
+
+# Databases / dumps
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.gz
+*.sql.bz2
+
+# Uploaded / private data
+uploads/
+**/uploads/
+storage/
+**/storage/
+
+# Logs
+*.log
+logs/
+
+# Backups (may contain old credentials)
+*.bak
+*.bak-*
+*.backup
+*.orig
+
+# Build output / caches
+dist/
+build/
+coverage/
+.vite/
+.turbo/
+*.tsbuildinfo
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
+
+# Archives
+*.zip
+*.tar.gz

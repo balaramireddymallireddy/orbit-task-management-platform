@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './app/App.jsx';
 import { AuthProvider } from './features/auth/AuthContext.jsx';
 import { WorkspaceProvider } from './features/workspaces/WorkspaceContext.jsx';
+import { RealtimeProvider } from './features/realtime/RealtimeProvider.jsx';
 import { ToastProvider } from './components/ui/Toaster.jsx';
 import './styles/index.css';
 
@@ -21,7 +22,9 @@ ReactDOM.createRoot(document.getElementById('root')).render(
         <ToastProvider>
           <AuthProvider>
             <WorkspaceProvider>
-              <App />
+              <RealtimeProvider>
+                <App />
+              </RealtimeProvider>
             </WorkspaceProvider>
           </AuthProvider>
         </ToastProvider>

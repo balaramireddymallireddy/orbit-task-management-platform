@@ -20,14 +20,15 @@ export function originCheck(req, res, next) {
 
   if (parsed && config.allowedOrigins.includes(parsed.origin)) return next();
 
-  const fetchSite = req.get('sec-fetch-site');
-  if (fetchSite === 'cross-site') {
+  if (req.get('sec-fetch-site') === 'cross-site') {
     return res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Cross-site request blocked' } });
   }
-  if (fetchSite) return next();
-  if (!parsed) return next();
+  if (!source) return next();
+  if (!parsed) {
+    return res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Cross-site request blocked' } });
+  }
 
-  const candidateHosts = [req.get('host'), req.get('x-forwarded-host')].filter(Boolean);
+  const candidateHosts = [req.get('host')].filter(Boolean);
   if (candidateHosts.includes(parsed.host)) return next();
 
   return res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Cross-site request blocked' } });

@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { asyncHandler } from '../../lib/asyncHandler.js';
-import { badRequest, conflict, notFound } from '../../lib/errors.js';
-import { getProjectForUser, getWorkspaceForUser } from '../../lib/access.js';
+import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
+import { assertWorkspaceMember, getProjectForUser, getWorkspaceForUser, rank } from '../../lib/access.js';
 import { recordActivity } from '../../lib/activity.js';
 import { createTaskSchema, createTask } from '../tasks/task.service.js';
 import { listTasks } from '../tasks/task.service.js';
@@ -45,8 +45,14 @@ projectRouter.get('/:projectId', asyncHandler(async (req, res) => {
 }));
 
 projectRouter.patch('/:projectId', asyncHandler(async (req, res) => {
-  await getProjectForUser(req.params.projectId, req.user.id, 'MEMBER');
+  const { project: existing, membership } = await getProjectForUser(req.params.projectId, req.user.id, 'MEMBER');
   const data = projectSchema.partial().parse(req.body);
+  if (('status' in data || 'leadId' in data) && rank(membership.role) < rank('ADMIN')) {
+    throw forbidden('Only workspace admins can change project status or lead');
+  }
+  if (data.leadId) {
+    await assertWorkspaceMember(existing.workspaceId, data.leadId, 'Project lead must be a member of this workspace');
+  }
   const project = await prisma.project.update({ where: { id: req.params.projectId }, data });
   await recordActivity({
     workspaceId: project.workspaceId,

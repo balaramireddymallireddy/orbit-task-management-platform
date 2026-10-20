@@ -25,6 +25,7 @@ notificationRouter.get('/', asyncHandler(async (req, res) => {
 notificationRouter.patch('/:notificationId/read', asyncHandler(async (req, res) => {
   const notification = await prisma.notification.findUnique({ where: { id: req.params.notificationId } });
   if (!notification || notification.userId !== req.user.id) throw notFound('Notification not found');
+  if (notification.readAt) return res.json({ notification });
   const updated = await prisma.notification.update({
     where: { id: notification.id },
     data: { readAt: new Date() },

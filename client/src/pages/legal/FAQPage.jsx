@@ -21,7 +21,7 @@ const FAQS = [
   },
   {
     q: 'Does Orbit update in real time?',
-    a: 'The API exposes workspace-scoped Socket.IO rooms that can push changes to authorised clients. The current web app refreshes data as you work but does not yet stream teammate updates automatically, so you may occasionally need to reload to see the latest.',
+    a: 'Yes. Once you are signed in, Orbit opens an authenticated Socket.IO connection scoped to your current workspace. Task changes from teammates invalidate the relevant views automatically; if your session ends or your workspace access is revoked, the connection closes and asks you to sign in again.',
   },
   {
     q: 'Can I export or delete my data?',
@@ -37,7 +37,7 @@ const FAQS = [
   },
   {
     q: 'How do I reset my password?',
-    a: 'Use the "Forgot password" link on the sign-in page. We will email you a secure link to set a new password.',
+    a: 'This build does not yet send email, so the self-service reset link cannot be delivered. Contact support@orbit.app and we will help you restore access. If you are already signed in, you can change your password from Settings → Profile.',
   },
   {
     q: 'How do I contact support?',

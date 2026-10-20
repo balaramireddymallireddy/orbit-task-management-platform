@@ -13,6 +13,8 @@ const CATEGORIES = {
   'comment.mention': 'When I am mentioned',
   'task.dueSoon': 'Task due soon reminders',
   'task.overdue': 'Overdue task reminders',
+  'member.role_changed': 'When my workspace role changes',
+  'member.invited': 'When I am invited to a workspace',
 };
 
 export default function ProfileSettingsPage() {

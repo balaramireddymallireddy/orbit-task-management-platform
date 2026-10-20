@@ -5,10 +5,11 @@ import { useAuth } from '../../features/auth/AuthContext.jsx';
 import { useToast } from '../ui/Toaster.jsx';
 import Avatar from '../ui/Avatar.jsx';
 import Button from '../ui/Button.jsx';
-import Textarea from '../ui/Textarea.jsx';
+import MentionTextarea from './MentionTextarea.jsx';
+import MentionText from './MentionText.jsx';
 import { relativeTime } from '../../lib/format.js';
 
-export default function TaskComments({ task, onChanged }) {
+export default function TaskComments({ task, members = [], onChanged }) {
   const { user } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
@@ -62,7 +63,14 @@ export default function TaskComments({ task, onChanged }) {
               </div>
               {editingId === c.id ? (
                 <div className="mt-1">
-                  <Textarea rows={2} value={editBody} onChange={(e) => setEditBody(e.target.value)} />
+                  <MentionTextarea
+                    rows={2}
+                    value={editBody}
+                    onChange={setEditBody}
+                    members={members}
+                    excludeId={user.id}
+                    aria-label="Edit comment"
+                  />
                   <div className="mt-1 flex gap-2">
                     <Button size="sm" onClick={() => edit.mutate({ id: c.id, body: editBody })}>Save</Button>
                     <Button size="sm" variant="secondary" onClick={() => setEditingId(null)}>Cancel</Button>
@@ -70,7 +78,7 @@ export default function TaskComments({ task, onChanged }) {
                 </div>
               ) : (
                 <>
-                  <p className="whitespace-pre-wrap text-sm text-ink-700 dark:text-ink-300">{c.body}</p>
+                  <MentionText className="whitespace-pre-wrap text-sm text-ink-700 dark:text-ink-300">{c.body}</MentionText>
                   {c.author.id === user.id && (
                     <div className="mt-1 flex gap-3 text-xs text-ink-400">
                       <button className="hover:text-brand-600" onClick={() => { setEditingId(c.id); setEditBody(c.body); }}>Edit</button>
@@ -84,7 +92,15 @@ export default function TaskComments({ task, onChanged }) {
         ))}
       </div>
       <form className="mt-3" onSubmit={(e) => { e.preventDefault(); if (body.trim()) add.mutate(); }}>
-        <Textarea rows={2} placeholder="Write a comment… Use @name to mention" value={body} onChange={(e) => setBody(e.target.value)} aria-label="Comment" />
+        <MentionTextarea
+          rows={2}
+          placeholder="Write a comment… Use @ to mention a teammate"
+          value={body}
+          onChange={setBody}
+          members={members}
+          excludeId={user.id}
+          aria-label="Comment"
+        />
         <div className="mt-2 flex justify-end">
           <Button size="sm" type="submit" disabled={!body.trim() || add.isPending}>{add.isPending ? 'Posting…' : 'Comment'}</Button>
         </div>

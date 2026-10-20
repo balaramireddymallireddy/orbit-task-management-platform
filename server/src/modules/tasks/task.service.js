@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
-import { badRequest, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, notFound } from '../../lib/errors.js';
 import { recordActivity } from '../../lib/activity.js';
-import { createNotification } from '../../lib/notify.js';
-import { getIO } from '../../lib/socket.js';
+import { createNotification, emitNotification } from '../../lib/notify.js';
+import { emitTaskCreated, emitTaskUpdated } from '../../lib/realtimeEvents.js';
 
 export const createTaskSchema = z.object({
   title: z.string().trim().min(1, 'Title is required').max(200),
@@ -47,52 +47,54 @@ export async function createTask({ project, userId, payload }) {
     if (count !== labelIds.length) throw badRequest('One or more labels are invalid');
   }
 
-  const identifier = await prisma.$transaction(async (tx) => {
-    const updated = await tx.project.update({
+  const positionBase = Date.now() % 1000000;
+  const watcherIds = [...new Set([userId, data.assigneeId].filter(Boolean))];
+
+  const { task, notification } = await prisma.$transaction(async (tx) => {
+    const projectUpdate = await tx.project.update({
       where: { id: project.id },
       data: { taskCounter: { increment: 1 } },
       select: { key: true, taskCounter: true },
     });
-    return `${updated.key}-${updated.taskCounter}`;
-  });
-
-  const positionBase = Date.now() % 1000000;
-
-  const task = await prisma.task.create({
-    data: {
-      identifier,
-      projectId: project.id,
-      creatorId: userId,
-      position: positionBase,
-      ...data,
-      completedAt: data.status === 'DONE' ? new Date() : null,
-      labels: labelIds.length ? { create: labelIds.map((labelId) => ({ labelId })) } : undefined,
-      watching: { create: { userId } },
-    },
-    include: taskInclude,
-  });
-
-  await recordActivity({
-    workspaceId: project.workspaceId,
-    taskId: task.id,
-    actorId: userId,
-    type: 'task.created',
-    metadata: { title: task.title, identifier: task.identifier },
-  });
-
-  if (task.assigneeId && task.assigneeId !== userId) {
-    await createNotification({
-      userId: task.assigneeId,
-      type: 'task.assigned',
-      title: `You were assigned ${task.identifier}`,
-      body: task.title,
-      link: `/tasks/${task.id}`,
-      taskId: task.id,
+    const identifier = `${projectUpdate.key}-${projectUpdate.taskCounter}`;
+    const task = await tx.task.create({
+      data: {
+        identifier,
+        projectId: project.id,
+        creatorId: userId,
+        position: positionBase,
+        ...data,
+        completedAt: data.status === 'DONE' ? new Date() : null,
+        labels: labelIds.length ? { create: labelIds.map((labelId) => ({ labelId })) } : undefined,
+        watching: { create: watcherIds.map((watcherId) => ({ userId: watcherId })) },
+      },
+      include: taskInclude,
     });
-  }
 
-  const io = getIO();
-  if (io) io.to(`workspace:${project.workspaceId}`).emit('task:created', task);
+    await recordActivity({
+      workspaceId: project.workspaceId,
+      taskId: task.id,
+      actorId: userId,
+      type: 'task.created',
+      metadata: { title: task.title, identifier: task.identifier },
+    }, { tx });
+
+    let notification = null;
+    if (task.assigneeId && task.assigneeId !== userId) {
+      notification = await createNotification({
+        userId: task.assigneeId,
+        type: 'task.assigned',
+        title: `You were assigned ${task.identifier}`,
+        body: task.title,
+        link: `/tasks/${task.id}`,
+        taskId: task.id,
+      }, { tx });
+    }
+    return { task, notification };
+  });
+
+  emitNotification(notification);
+  emitTaskCreated(task, project.workspaceId);
   return task;
 }
 
@@ -137,11 +139,13 @@ export async function updateTask({ task, userId, data }) {
   const before = { ...task };
 
   if (fields.version !== undefined && fields.version !== task.version) {
-    const err = new Error('This task was modified by someone else. Refresh and try again.');
-    err.status = 409;
-    err.code = 'VERSION_CONFLICT';
-    throw err;
+    throw new AppError(
+      409,
+      'VERSION_CONFLICT',
+      'This task was modified by someone else. Refresh and try again.'
+    );
   }
+  const expectedVersion = fields.version;
   delete fields.version;
 
   if (fields.assigneeId) {
@@ -168,22 +172,6 @@ export async function updateTask({ task, userId, data }) {
   if (fields.status === 'DONE' && task.status !== 'DONE') fields.completedAt = new Date();
   if (fields.status && fields.status !== 'DONE' && task.status === 'DONE') fields.completedAt = null;
 
-  const updated = await prisma.$transaction(async (tx) => {
-    if (labelIds) {
-      await tx.taskLabel.deleteMany({ where: { taskId: task.id } });
-      if (labelIds.length) {
-        await tx.taskLabel.createMany({
-          data: labelIds.map((labelId) => ({ taskId: task.id, labelId })),
-        });
-      }
-    }
-    return tx.task.update({
-      where: { id: task.id },
-      data: { ...fields, version: { increment: 1 } },
-      include: taskInclude,
-    });
-  });
-
   const changes = {};
   for (const key of Object.keys(fields)) {
     if (['title', 'description', 'status', 'priority', 'assigneeId', 'dueDate', 'startDate', 'estimate', 'type'].includes(key)) {
@@ -194,29 +182,63 @@ export async function updateTask({ task, userId, data }) {
   }
   if (labelIds) changes.labels = { updated: true };
 
-  if (Object.keys(changes).length) {
-    await recordActivity({
-      workspaceId: task.project.workspaceId,
-      taskId: task.id,
-      actorId: userId,
-      type: 'task.updated',
-      metadata: changes,
+  const { updated, notification } = await prisma.$transaction(async (tx) => {
+    if (labelIds) {
+      await tx.taskLabel.deleteMany({ where: { taskId: task.id } });
+      if (labelIds.length) {
+        await tx.taskLabel.createMany({
+          data: labelIds.map((labelId) => ({ taskId: task.id, labelId })),
+        });
+      }
+    }
+    const result = await tx.task.updateMany({
+      where: {
+        id: task.id,
+        ...(expectedVersion !== undefined ? { version: expectedVersion } : {}),
+      },
+      data: { ...fields, version: { increment: 1 } },
     });
-  }
+    if (result.count === 0) {
+      throw new AppError(
+        409,
+        'VERSION_CONFLICT',
+        'This task was modified by someone else. Refresh and try again.'
+      );
+    }
+    const updated = await tx.task.findUnique({ where: { id: task.id }, include: taskInclude });
 
-  if (fields.assigneeId && fields.assigneeId !== task.assigneeId && fields.assigneeId !== userId) {
-    await createNotification({
-      userId: fields.assigneeId,
-      type: 'task.assigned',
-      title: `You were assigned ${task.identifier}`,
-      body: updated.title,
-      link: `/tasks/${task.id}`,
-      taskId: task.id,
-    });
-  }
+    if (Object.keys(changes).length) {
+      await recordActivity({
+        workspaceId: task.project.workspaceId,
+        taskId: task.id,
+        actorId: userId,
+        type: 'task.updated',
+        metadata: changes,
+      }, { tx });
+    }
 
-  const io = getIO();
-  if (io) io.to(`workspace:${task.project.workspaceId}`).emit('task:updated', updated);
+    let notification = null;
+    if (fields.assigneeId) {
+      await tx.taskWatcher.createMany({
+        data: [{ taskId: task.id, userId: fields.assigneeId }],
+        skipDuplicates: true,
+      });
+      if (fields.assigneeId !== task.assigneeId && fields.assigneeId !== userId) {
+        notification = await createNotification({
+          userId: fields.assigneeId,
+          type: 'task.assigned',
+          title: `You were assigned ${task.identifier}`,
+          body: updated.title,
+          link: `/tasks/${task.id}`,
+          taskId: task.id,
+        }, { tx });
+      }
+    }
+    return { updated, notification };
+  });
+
+  emitNotification(notification);
+  emitTaskUpdated(updated, task.project.workspaceId, changes);
   return updated;
 }
 

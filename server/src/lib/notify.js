@@ -1,15 +1,21 @@
 import { prisma } from './prisma.js';
 import { getIO } from './socket.js';
 
-export async function createNotification({ userId, type, title, body, link, taskId }) {
-  const pref = await prisma.notificationPreference.findUnique({
+export function emitNotification(notification) {
+  if (!notification) return;
+  const io = getIO();
+  if (io) io.to(`user:${notification.userId}`).emit('notification:new', notification);
+}
+
+export async function createNotification({ userId, type, title, body, link, taskId }, { tx } = {}) {
+  const db = tx ?? prisma;
+  const pref = await db.notificationPreference.findUnique({
     where: { userId_category: { userId, category: type } },
   });
   if (pref && !pref.enabled) return null;
-  const notification = await prisma.notification.create({
+  const notification = await db.notification.create({
     data: { userId, type, title, body, link, taskId },
   });
-  const io = getIO();
-  if (io) io.to(`user:${userId}`).emit('notification:new', notification);
+  if (!tx) emitNotification(notification);
   return notification;
 }

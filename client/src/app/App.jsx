@@ -6,6 +6,7 @@ import RegisterPage from '../pages/RegisterPage.jsx';
 import ForgotPasswordPage from '../pages/ForgotPasswordPage.jsx';
 import ResetPasswordPage from '../pages/ResetPasswordPage.jsx';
 import DashboardPage from '../pages/DashboardPage.jsx';
+import ReportsPage from '../pages/ReportsPage.jsx';
 import ProjectPage from '../pages/ProjectPage.jsx';
 import MyTasksPage from '../pages/MyTasksPage.jsx';
 import SearchPage from '../pages/SearchPage.jsx';
@@ -23,6 +24,7 @@ import AcceptableUsePage from '../pages/legal/AcceptableUsePage.jsx';
 import DPAPage from '../pages/legal/DPAPage.jsx';
 import FAQPage from '../pages/legal/FAQPage.jsx';
 import SecurityPage from '../pages/legal/SecurityPage.jsx';
+import AccessibilityPage from '../pages/legal/AccessibilityPage.jsx';
 import ProtectedRoute from '../routes/ProtectedRoute.jsx';
 import InviteAcceptPage from '../pages/InviteAcceptPage.jsx';
 import TaskDeepLink from '../pages/TaskDeepLink.jsx';
@@ -62,6 +64,7 @@ export default function App() {
       <Route path="/dpa" element={<DPAPage />} />
       <Route path="/faq" element={<FAQPage />} />
       <Route path="/security" element={<SecurityPage />} />
+      <Route path="/accessibility" element={<AccessibilityPage />} />
       <Route path="/login" element={<GuestOnly><LoginPage /></GuestOnly>} />
       <Route path="/register" element={<GuestOnly><RegisterPage /></GuestOnly>} />
       <Route path="/forgot-password" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />
@@ -72,6 +75,7 @@ export default function App() {
         element={<LandingGate />}
       >
         <Route index element={<DashboardPage />} />
+        <Route path="reports" element={<ReportsPage />} />
         <Route path="my-tasks" element={<MyTasksPage />} />
         <Route path="search" element={<SearchPage />} />
         <Route path="projects/:projectId" element={<ProjectPage />} />

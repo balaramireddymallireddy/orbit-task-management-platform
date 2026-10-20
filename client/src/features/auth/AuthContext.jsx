@@ -1,9 +1,11 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api.js';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -35,8 +37,9 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     await api.post('/auth/logout');
+    queryClient.clear();
     setUser(null);
-  }, []);
+  }, [queryClient]);
 
   const updateUser = useCallback((patch) => setUser((u) => ({ ...u, ...patch })), []);
 

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { api } from '../../lib/api.js';
 import { useTaskUI } from '../../features/tasks/TaskUI.jsx';
 import { useAuth } from '../../features/auth/AuthContext.jsx';
+import { useRealtime } from '../../features/realtime/RealtimeProvider.jsx';
 import { useToast } from '../ui/Toaster.jsx';
 import Drawer from '../ui/Drawer.jsx';
 import Button from '../ui/Button.jsx';
@@ -13,6 +14,7 @@ import Select from '../ui/Select.jsx';
 import Avatar from '../ui/Avatar.jsx';
 import Spinner from '../ui/Spinner.jsx';
 import ErrorState from '../ui/ErrorState.jsx';
+import Icon from '../ui/Icon.jsx';
 import { ConfirmDialog } from '../ui/Dialog.jsx';
 import { StatusBadge, PriorityBadge } from './TaskBadges.jsx';
 import TaskComments from './TaskComments.jsx';
@@ -21,11 +23,16 @@ import { TASK_STATUSES, TASK_PRIORITIES, TASK_TYPES } from '../../lib/constants.
 import { formatDate } from '../../lib/format.js';
 
 export default function TaskDrawer() {
-  const { openTaskId, closeTask } = useTaskUI();
+  const { openTaskId, closeTask, openTask } = useTaskUI();
   const qc = useQueryClient();
   const toast = useToast();
   const { user } = useAuth();
+  const { subscribe } = useRealtime();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const titleFocused = useRef(false);
+  const descriptionFocused = useRef(false);
+  const titleDirty = useRef(false);
+  const descriptionDirty = useRef(false);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['task', openTaskId],
@@ -45,12 +52,37 @@ export default function TaskDrawer() {
     queryFn: () => api.get(`/workspaces/${task.project.workspaceId}/labels`),
     enabled: !!task?.project?.workspaceId,
   });
+  const { data: projectTasksData } = useQuery({
+    queryKey: ['tasks', task?.project?.id],
+    queryFn: () => api.get(`/projects/${task.project.id}/tasks?limit=200`),
+    enabled: !!task?.project?.id,
+  });
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   useEffect(() => {
-    if (task) { setTitle(task.title); setDescription(task.description || ''); }
+    titleFocused.current = false;
+    descriptionFocused.current = false;
+    titleDirty.current = false;
+    descriptionDirty.current = false;
   }, [task?.id]);
+  useEffect(() => {
+    if (!task) return;
+    if (!titleFocused.current) {
+      setTitle(task.title);
+      titleDirty.current = false;
+    }
+    if (!descriptionFocused.current) {
+      setDescription(task.description || '');
+      descriptionDirty.current = false;
+    }
+  }, [task?.id, task?.version]);
+
+  useEffect(() => subscribe((event) => {
+    if (event.type !== 'task:deleted' || event.taskId !== openTaskId) return;
+    toast('Task deleted by a teammate', 'info');
+    closeTask();
+  }), [subscribe, openTaskId, closeTask, toast]);
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['task', openTaskId] });
@@ -80,7 +112,19 @@ export default function TaskDrawer() {
     onError: (e) => toast(e.message, 'error'),
   });
 
+  const watch = useMutation({
+    mutationFn: (next) => (next
+      ? api.post(`/tasks/${openTaskId}/watch`)
+      : api.delete(`/tasks/${openTaskId}/watch`)),
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: ['task', openTaskId] });
+      toast(result.watching ? 'Watching this task' : 'Stopped watching', 'success');
+    },
+    onError: (e) => toast(e.message, 'error'),
+  });
+
   const canEdit = task && task.role !== 'GUEST';
+  const isWatching = !!task?.watching?.length;
 
   return (
     <Drawer open={!!openTaskId} onClose={closeTask} title="Task details">
@@ -91,6 +135,17 @@ export default function TaskDrawer() {
           <div className="flex items-center justify-between border-b border-ink-200 px-5 py-3 dark:border-ink-800">
             <span className="font-mono text-xs text-ink-400">{task.identifier}</span>
             <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-pressed={isWatching}
+                title={isWatching ? 'Stop watching this task' : 'Watch this task for updates'}
+                onClick={() => watch.mutate(!isWatching)}
+                disabled={watch.isPending}
+              >
+                <Icon name="bell" className="h-4 w-4" />
+                <span className="hidden sm:inline">{isWatching ? 'Watching' : 'Watch'}</span>
+              </Button>
               <Button size="sm" variant="ghost" onClick={() => duplicate.mutate()} disabled={!canEdit}>Duplicate</Button>
               <Button size="sm" variant="ghost" onClick={() => { navigator.clipboard?.writeText(window.location.origin + `/tasks/${task.id}`); toast('Link copied', 'success'); }}>Copy link</Button>
               {canEdit && <Button size="sm" variant="ghost" className="text-red-600" onClick={() => setConfirmDelete(true)}>Delete</Button>}
@@ -105,8 +160,18 @@ export default function TaskDrawer() {
               rows={1}
               value={title}
               disabled={!canEdit}
-              onChange={(e) => setTitle(e.target.value)}
-              onBlur={() => title.trim() && title !== task.title && patch.mutate({ title: title.trim() })}
+              onFocus={() => { titleFocused.current = true; }}
+              onChange={(e) => { titleDirty.current = true; setTitle(e.target.value); }}
+              onBlur={() => {
+                titleFocused.current = false;
+                const next = title.trim();
+                if (titleDirty.current && next && next !== task.title) {
+                  patch.mutate({ title: next });
+                } else {
+                  setTitle(task.title);
+                }
+                titleDirty.current = false;
+              }}
             />
 
             <div className="grid grid-cols-2 gap-3">
@@ -162,15 +227,24 @@ export default function TaskDrawer() {
               rows={5}
               disabled={!canEdit}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              onBlur={() => description !== (task.description || '') && patch.mutate({ description })}
+              onFocus={() => { descriptionFocused.current = true; }}
+              onChange={(e) => { descriptionDirty.current = true; setDescription(e.target.value); }}
+              onBlur={() => {
+                descriptionFocused.current = false;
+                if (descriptionDirty.current && description !== (task.description || '')) {
+                  patch.mutate({ description });
+                } else {
+                  setDescription(task.description || '');
+                }
+                descriptionDirty.current = false;
+              }}
               placeholder="Add a more detailed description…"
             />
 
             {task.parentId && task.parent && (
               <div className="rounded-lg bg-ink-50 p-3 text-sm dark:bg-ink-800">
                 <span className="text-ink-500">Subtask of </span>
-                <button className="font-medium text-brand-600" onClick={() => { /* open parent */ }}>
+                <button className="font-medium text-brand-600" onClick={() => openTask(task.parent.id)}>
                   {task.parent.identifier} · {task.parent.title}
                 </button>
               </div>
@@ -180,19 +254,18 @@ export default function TaskDrawer() {
               <SubtasksSection task={task} canEdit={canEdit} onChanged={invalidate} />
             )}
 
-            {task.blockedBy?.length > 0 && (
-              <div>
-                <h3 className="mb-1 text-sm font-semibold text-ink-700 dark:text-ink-300">Blocked by</h3>
-                {task.blockedBy.map((d) => (
-                  <div key={d.id} className="flex items-center justify-between rounded border border-ink-200 px-2 py-1 text-sm dark:border-ink-700">
-                    <span><span className="font-mono text-xs text-ink-400">{d.blocking.identifier}</span> {d.blocking.title}</span>
-                    {canEdit && <button className="text-xs text-red-500" onClick={async () => { await api.delete(`/tasks/${task.id}/dependencies/${d.id}`); invalidate(); }}>Remove</button>}
-                  </div>
-                ))}
-              </div>
-            )}
+            <TaskDependencies
+              task={task}
+              canEdit={canEdit}
+              candidates={(projectTasksData?.tasks || []).filter((t) => t.id !== task.id)}
+              onChanged={invalidate}
+            />
 
-            <TaskComments task={task} onChanged={() => qc.invalidateQueries({ queryKey: ['task', openTaskId] })} />
+            <TaskComments
+              task={task}
+              members={membersData?.members || []}
+              onChanged={() => qc.invalidateQueries({ queryKey: ['task', openTaskId] })}
+            />
             <TaskActivity taskId={task.id} />
           </div>
         </div>
@@ -208,6 +281,51 @@ export default function TaskDrawer() {
         loading={remove.isPending}
       />
     </Drawer>
+  );
+}
+
+function TaskDependencies({ task, canEdit, candidates, onChanged }) {
+  const toast = useToast();
+  const { openTask } = useTaskUI();
+  const [blockingId, setBlockingId] = useState('');
+  const existing = new Set((task.blockedBy || []).map((d) => d.blockingId));
+  const options = candidates.filter((t) => !existing.has(t.id));
+
+  const add = useMutation({
+    mutationFn: () => api.post(`/tasks/${task.id}/dependencies`, { blockingId, type: 'BLOCKS' }),
+    onSuccess: () => { setBlockingId(''); onChanged(); },
+    onError: (e) => toast(e.message, 'error'),
+  });
+
+  const remove = useMutation({
+    mutationFn: (dependencyId) => api.delete(`/tasks/${task.id}/dependencies/${dependencyId}`),
+    onSuccess: onChanged,
+    onError: (e) => toast(e.message, 'error'),
+  });
+
+  return (
+    <div>
+      <h3 className="mb-1 text-sm font-semibold text-ink-700 dark:text-ink-300">Blocked by</h3>
+      {(task.blockedBy || []).length === 0 && <p className="text-sm text-ink-400">No blockers.</p>}
+      {(task.blockedBy || []).map((d) => (
+        <div key={d.id} className="mb-1 flex items-center justify-between rounded border border-ink-200 px-2 py-1 text-sm dark:border-ink-700">
+          <button className="min-w-0 truncate text-left" onClick={() => d.blocking?.id && openTask(d.blocking.id)}>
+            <span className="font-mono text-xs text-ink-400">{d.blocking.identifier}</span> {d.blocking.title}
+          </button>
+          {canEdit && <button className="ml-2 shrink-0 text-xs text-red-500" onClick={() => remove.mutate(d.id)}>Remove</button>}
+        </div>
+      ))}
+      {canEdit && options.length > 0 && (
+        <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (blockingId) add.mutate(); }}>
+          <select aria-label="Add blocker" value={blockingId} onChange={(e) => setBlockingId(e.target.value)}
+            className="h-9 min-w-0 flex-1 rounded-lg border border-ink-300 bg-white px-2 text-sm dark:border-ink-700 dark:bg-ink-800">
+            <option value="">Add a blocking task…</option>
+            {options.map((t) => <option key={t.id} value={t.id}>{t.identifier} · {t.title}</option>)}
+          </select>
+          <Button size="sm" type="submit" disabled={!blockingId || add.isPending}>Add</Button>
+        </form>
+      )}
+    </div>
   );
 }
 

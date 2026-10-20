@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { useParams, useSearchParams, Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import Tabs from '../components/ui/Tabs.jsx';
@@ -8,16 +8,22 @@ import Button from '../components/ui/Button.jsx';
 import Spinner from '../components/ui/Spinner.jsx';
 import ErrorState from '../components/ui/ErrorState.jsx';
 import Badge from '../components/ui/Badge.jsx';
+import Dialog from '../components/ui/Dialog.jsx';
+import Input from '../components/ui/Input.jsx';
+import Textarea from '../components/ui/Textarea.jsx';
+import Select from '../components/ui/Select.jsx';
+import { useToast } from '../components/ui/Toaster.jsx';
 import KanbanBoard from '../components/boards/KanbanBoard.jsx';
 import TaskListView from '../components/tasks/TaskListView.jsx';
 import CalendarView from '../components/tasks/CalendarView.jsx';
 import { useTaskUI } from '../features/tasks/TaskUI.jsx';
-import { projectStatusLabel } from '../lib/constants.js';
+import { PROJECT_STATUSES, projectStatusLabel } from '../lib/constants.js';
 import { formatDate } from '../lib/format.js';
 
 export default function ProjectPage() {
   const { projectId } = useParams();
   const [params, setParams] = useSearchParams();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const view = params.get('view') || 'board';
   const { openTask, openQuickCreate } = useTaskUI();
 
@@ -43,7 +49,7 @@ export default function ProjectPage() {
         subtitle={`${project.key} · ${projectStatusLabel(project.status)} · ${tasks.length} tasks`}
         actions={
           <>
-            <Link to="/settings/workspace" className="text-sm text-ink-500 hover:text-brand-600">Project settings</Link>
+            <Button size="sm" variant="ghost" onClick={() => setSettingsOpen(true)}>Project settings</Button>
             <Button size="sm" onClick={() => openQuickCreate(project.id)}>New task</Button>
           </>
         }
@@ -74,7 +80,85 @@ export default function ProjectPage() {
           </>
         )}
       </div>
+
+      <ProjectSettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        project={project}
+        members={members}
+      />
     </div>
+  );
+}
+
+function ProjectSettingsDialog({ open, onClose, project, members }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const canManageLifecycle = ['OWNER', 'ADMIN'].includes(project.role);
+  const toDateInput = (value) => (value ? String(value).slice(0, 10) : '');
+  const [form, setForm] = useState({});
+
+  useEffect(() => {
+    if (!open) return;
+    setForm({
+      name: project.name,
+      description: project.description || '',
+      status: project.status,
+      leadId: project.lead?.id || '',
+      startDate: toDateInput(project.startDate),
+      targetDate: toDateInput(project.targetDate),
+    });
+  }, [open, project]);
+
+  const save = useMutation({
+    mutationFn: () => api.patch(`/projects/${project.id}`, {
+      name: form.name.trim(),
+      description: form.description,
+      ...(canManageLifecycle ? {
+        status: form.status,
+        leadId: form.leadId || null,
+      } : {}),
+      startDate: form.startDate ? new Date(`${form.startDate}T00:00:00Z`).toISOString() : null,
+      targetDate: form.targetDate ? new Date(`${form.targetDate}T00:00:00Z`).toISOString() : null,
+    }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['project', project.id] });
+      qc.invalidateQueries({ queryKey: ['projects'] });
+      toast('Project updated', 'success');
+      onClose();
+    },
+    onError: (e) => toast(e.message, 'error'),
+  });
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="Project settings"
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button>
+        <Button onClick={() => save.mutate()} disabled={!form.name?.trim() || save.isPending}>
+          {save.isPending ? 'Saving…' : 'Save changes'}
+        </Button></>}
+    >
+      <div className="space-y-4">
+        <Input label="Name" value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <Textarea label="Description" rows={3} value={form.description || ''} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+        <div className="grid grid-cols-2 gap-3">
+          <Select label="Status" value={form.status || ''} disabled={!canManageLifecycle}
+            onChange={(e) => setForm({ ...form, status: e.target.value })}>
+            {PROJECT_STATUSES.filter((s) => s.value !== 'ARCHIVED').map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+          </Select>
+          <Select label="Lead" value={form.leadId || ''} disabled={!canManageLifecycle}
+            onChange={(e) => setForm({ ...form, leadId: e.target.value })}>
+            <option value="">No lead</option>
+            {members.map((m) => <option key={m.user.id} value={m.user.id}>{m.user.name}</option>)}
+          </Select>
+          <Input label="Start date" type="date" value={form.startDate || ''} onChange={(e) => setForm({ ...form, startDate: e.target.value })} />
+          <Input label="Target date" type="date" value={form.targetDate || ''} onChange={(e) => setForm({ ...form, targetDate: e.target.value })} />
+        </div>
+        {!canManageLifecycle && <p className="text-xs text-ink-400">Only workspace admins can change the status or lead.</p>}
+      </div>
+    </Dialog>
   );
 }
 

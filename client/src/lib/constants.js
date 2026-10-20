@@ -40,3 +40,19 @@ export const statusLabel = (v) => TASK_STATUSES.find((s) => s.value === v)?.labe
 export const priorityMeta = (v) => TASK_PRIORITIES.find((p) => p.value === v) || TASK_PRIORITIES[4];
 export const typeLabel = (v) => TASK_TYPES.find((t) => t.value === v)?.label || v;
 export const projectStatusLabel = (v) => PROJECT_STATUSES.find((s) => s.value === v)?.label || v;
+
+export const TASK_STATUS_COLORS = {
+  BACKLOG: '#94a3b8',
+  TODO: '#0ea5e9',
+  IN_PROGRESS: '#0d9488',
+  IN_REVIEW: '#f59e0b',
+  DONE: '#10b981',
+};
+
+export const TASK_PRIORITY_COLORS = {
+  URGENT: '#ef4444',
+  HIGH: '#f97316',
+  MEDIUM: '#f59e0b',
+  LOW: '#0ea5e9',
+  NONE: '#94a3b8',
+};

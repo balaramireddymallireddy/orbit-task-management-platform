@@ -11,7 +11,7 @@ const FEATURES = [
   { icon: 'list', title: 'Every view you need', text: 'Board, list, calendar and overview, all over the same tasks. Switch without losing context.' },
   { icon: 'sparkles', title: 'Command palette', text: 'Hit ⌘K to search, create and jump anywhere in the workspace in a keystroke.' },
   { icon: 'chart', title: 'Live dashboards', text: 'Completion trends, workload and deadlines, computed from your real task data.' },
-  { icon: 'users', title: 'Roles & permissions', text: 'Owners, admins, members and guests — scoped per workspace and project.' },
+  { icon: 'users', title: 'Roles & permissions', text: 'Owners, admins, members and guests — enforced per workspace on every request.' },
   { icon: 'layers', title: 'Subtasks & dependencies', text: 'Break work down, block on what matters, and see progress roll up.' },
 ];
 

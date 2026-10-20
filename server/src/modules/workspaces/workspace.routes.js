@@ -5,8 +5,10 @@ import { prisma } from '../../lib/prisma.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { asyncHandler } from '../../lib/asyncHandler.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
-import { getWorkspaceForUser, rank, slugify } from '../../lib/access.js';
+import { assertWorkspaceMember, getWorkspaceForUser, rank, slugify } from '../../lib/access.js';
 import { recordActivity } from '../../lib/activity.js';
+import { evictWorkspace, evictWorkspaceMember } from '../../lib/socket.js';
+import { createNotification, emitNotification } from '../../lib/notify.js';
 
 const projectCreateSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -83,6 +85,7 @@ workspaceRouter.patch('/:workspaceId', asyncHandler(async (req, res) => {
 workspaceRouter.post('/:workspaceId/archive', asyncHandler(async (req, res) => {
   await getWorkspaceForUser(req.params.workspaceId, req.user.id, 'OWNER');
   await prisma.workspace.update({ where: { id: req.params.workspaceId }, data: { archived: true } });
+  evictWorkspace(req.params.workspaceId);
   res.status(204).end();
 }));
 
@@ -105,17 +108,38 @@ workspaceRouter.patch('/:workspaceId/members/:userId', asyncHandler(async (req, 
   if (!target) throw notFound('Member not found');
   if (target.role === 'OWNER') throw forbidden('Cannot change the owner role');
   if (rank(membership.role) <= rank(target.role)) throw forbidden('Cannot modify a member with equal or higher role');
-  const updated = await prisma.workspaceMembership.update({
-    where: { id: target.id },
-    data: { role },
-    include: { user: { select: { id: true, name: true, email: true } } },
+  if (target.role === role) {
+    const member = await prisma.workspaceMembership.findUnique({
+      where: { id: target.id },
+      include: { user: { select: { id: true, name: true, email: true } } },
+    });
+    return res.json({ member });
+  }
+  const { updated, notification } = await prisma.$transaction(async (tx) => {
+    const updated = await tx.workspaceMembership.update({
+      where: { id: target.id },
+      data: { role },
+      include: { user: { select: { id: true, name: true, email: true } } },
+    });
+    await recordActivity({
+      workspaceId: req.params.workspaceId,
+      actorId: req.user.id,
+      type: 'member.role_changed',
+      metadata: { userId: target.userId, role },
+    }, { tx });
+    let notification = null;
+    if (target.userId !== req.user.id) {
+      notification = await createNotification({
+        userId: target.userId,
+        type: 'member.role_changed',
+        title: `Your role in ${membership.workspace.name} changed`,
+        body: `You are now ${role.toLowerCase()} in this workspace.`,
+        link: '/settings/members',
+      }, { tx });
+    }
+    return { updated, notification };
   });
-  await recordActivity({
-    workspaceId: req.params.workspaceId,
-    actorId: req.user.id,
-    type: 'member.role_changed',
-    metadata: { userId: target.userId, role },
-  });
+  emitNotification(notification);
   res.json({ member: updated });
 }));
 
@@ -127,7 +151,16 @@ workspaceRouter.delete('/:workspaceId/members/:userId', asyncHandler(async (req,
   if (!target) throw notFound('Member not found');
   if (target.role === 'OWNER') throw forbidden('Cannot remove the workspace owner');
   if (rank(membership.role) <= rank(target.role)) throw forbidden('Cannot remove a member with equal or higher role');
-  await prisma.workspaceMembership.delete({ where: { id: target.id } });
+  await prisma.$transaction([
+    prisma.taskWatcher.deleteMany({
+      where: {
+        userId: target.userId,
+        task: { project: { workspaceId: req.params.workspaceId } },
+      },
+    }),
+    prisma.workspaceMembership.delete({ where: { id: target.id } }),
+  ]);
+  evictWorkspaceMember(target.userId, req.params.workspaceId);
   res.status(204).end();
 }));
 
@@ -159,7 +192,7 @@ workspaceRouter.get('/:workspaceId/invitations', asyncHandler(async (req, res) =
 }));
 
 workspaceRouter.post('/:workspaceId/invitations', asyncHandler(async (req, res) => {
-  await getWorkspaceForUser(req.params.workspaceId, req.user.id, 'ADMIN');
+  const membership = await getWorkspaceForUser(req.params.workspaceId, req.user.id, 'ADMIN');
   const { email, role } = z.object({
     email: z.string().email().toLowerCase(),
     role: z.enum(['ADMIN', 'MEMBER', 'GUEST']).default('MEMBER'),
@@ -178,30 +211,55 @@ workspaceRouter.post('/:workspaceId/invitations', asyncHandler(async (req, res) 
   });
   if (pending) throw conflict('An invitation has already been sent to this email');
 
-  const invitation = await prisma.workspaceInvitation.create({
-    data: {
+  const { invitation, notification } = await prisma.$transaction(async (tx) => {
+    const invitation = await tx.workspaceInvitation.create({
+      data: {
+        workspaceId: req.params.workspaceId,
+        email,
+        role,
+        token: crypto.randomBytes(24).toString('hex'),
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        inviterId: req.user.id,
+      },
+    });
+    await recordActivity({
       workspaceId: req.params.workspaceId,
-      email,
-      role,
-      token: crypto.randomBytes(24).toString('hex'),
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      inviterId: req.user.id,
-    },
+      actorId: req.user.id,
+      type: 'member.invited',
+      metadata: { email, role },
+    }, { tx });
+    let notification = null;
+    if (existingUser) {
+      notification = await createNotification({
+        userId: existingUser.id,
+        type: 'member.invited',
+        title: `You were invited to ${membership.workspace.name}`,
+        body: `Join as ${role.toLowerCase()} using your invitation link.`,
+        link: `/invite/${invitation.token}`,
+      }, { tx });
+    }
+    return { invitation, notification };
   });
-  await recordActivity({
-    workspaceId: req.params.workspaceId,
-    actorId: req.user.id,
-    type: 'member.invited',
-    metadata: { email, role },
-  });
+  emitNotification(notification);
   res.status(201).json({ invitation });
 }));
 
 workspaceRouter.delete('/:workspaceId/invitations/:invitationId', asyncHandler(async (req, res) => {
   await getWorkspaceForUser(req.params.workspaceId, req.user.id, 'ADMIN');
-  await prisma.workspaceInvitation.update({
-    where: { id: req.params.invitationId },
+  const { count } = await prisma.workspaceInvitation.updateMany({
+    where: {
+      id: req.params.invitationId,
+      workspaceId: req.params.workspaceId,
+      revokedAt: null,
+    },
     data: { revokedAt: new Date() },
+  });
+  if (count === 0) throw notFound('Invitation not found');
+  await recordActivity({
+    workspaceId: req.params.workspaceId,
+    actorId: req.user.id,
+    type: 'member.invitation_revoked',
+    metadata: { invitationId: req.params.invitationId },
   });
   res.status(204).end();
 }));
@@ -251,6 +309,9 @@ workspaceRouter.get('/:workspaceId/projects', asyncHandler(async (req, res) => {
 workspaceRouter.post('/:workspaceId/projects', asyncHandler(async (req, res) => {
   await getWorkspaceForUser(req.params.workspaceId, req.user.id, 'MEMBER');
   const payload = projectCreateSchema.parse(req.body);
+  if (payload.leadId) {
+    await assertWorkspaceMember(req.params.workspaceId, payload.leadId, 'Project lead must be a member of this workspace');
+  }
   const existing = await prisma.project.findUnique({
     where: { workspaceId_key: { workspaceId: req.params.workspaceId, key: payload.key } },
   });

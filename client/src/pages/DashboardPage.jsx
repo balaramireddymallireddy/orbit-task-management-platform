@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useWorkspaces } from '../features/workspaces/WorkspaceContext.jsx';
 import { api } from '../lib/api.js';
@@ -9,13 +10,11 @@ import Button from '../components/ui/Button.jsx';
 import Icon from '../components/ui/Icon.jsx';
 import Avatar from '../components/ui/Avatar.jsx';
 import { useTaskUI } from '../features/tasks/TaskUI.jsx';
+import { useToast } from '../components/ui/Toaster.jsx';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, CartesianGrid, PieChart, Pie, Cell } from 'recharts';
-import { statusLabel, priorityMeta } from '../lib/constants.js';
+import { statusLabel, priorityMeta, TASK_STATUS_COLORS as STATUS_COLORS, TASK_PRIORITY_COLORS as PRIORITY_COLORS } from '../lib/constants.js';
 import { formatDate, relativeTime } from '../lib/format.js';
 import clsx from 'clsx';
-
-const STATUS_COLORS = { BACKLOG: '#94a3b8', TODO: '#0ea5e9', IN_PROGRESS: '#0d9488', IN_REVIEW: '#f59e0b', DONE: '#10b981' };
-const PRIORITY_COLORS = { URGENT: '#ef4444', HIGH: '#f97316', MEDIUM: '#f59e0b', LOW: '#0ea5e9', NONE: '#94a3b8' };
 
 function StatCard({ label, value, tone = 'brand', icon }) {
   const tones = {
@@ -57,6 +56,32 @@ function Panel({ title, subtitle, action, className, children }) {
 export default function DashboardPage() {
   const { current, loading: wsLoading } = useWorkspaces();
   const { openTask } = useTaskUI();
+  const toast = useToast();
+  const [exporting, setExporting] = useState(false);
+
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const res = await fetch(`/api/v1/reports/export?workspaceId=${current.id}`, { credentials: 'include' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error?.message || 'Export failed');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `orbit-tasks-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['dashboard', current?.id],
@@ -101,6 +126,7 @@ export default function DashboardPage() {
       <PageHeader
         title="Dashboard"
         subtitle={`${current.name} · ${data.completionRate}% completion rate`}
+        actions={<Button size="sm" variant="secondary" onClick={exportCsv} disabled={exporting}>{exporting ? 'Exporting…' : 'Export CSV'}</Button>}
       />
       <div className="space-y-4 p-4 sm:space-y-5 sm:p-6">
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">

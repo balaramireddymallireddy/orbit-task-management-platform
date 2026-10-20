@@ -32,8 +32,8 @@ export default function PrivacyPolicyPage() {
       <p>We collect and process the following categories of personal data:</p>
       <ul>
         <li><strong>Account data</strong> — your name, email address, a salted and hashed password (Argon2id), timezone, theme and notification preferences, and profile image if you add one.</li>
-        <li><strong>Workspace content</strong> — the workspaces, projects, tasks, comments, labels, attachments, activity entries and other content you or your teammates create.</li>
-        <li><strong>Membership and usage data</strong> — your role and permissions in each workspace, and event logs such as logins and actions needed to operate and secure the service.</li>
+        <li><strong>Workspace content</strong> — the workspaces, projects, tasks, comments, labels, activity entries and other content you or your teammates create.</li>
+        <li><strong>Membership and usage data</strong> — your role and permissions in each workspace, and activity records of actions needed to operate and secure the service.</li>
         <li><strong>Technical data</strong> — IP address, browser and device type, and timestamps, collected in server logs when you use the service.</li>
         <li><strong>Support data</strong> — messages you send to our support channels.</li>
       </ul>
@@ -53,7 +53,7 @@ export default function PrivacyPolicyPage() {
       <h2>5. How and why we use your data</h2>
       <p>We process personal data for the following purposes and legal bases under GDPR Article 6:</p>
       <ul>
-        <li><strong>To provide the service</strong> — create your account, run workspaces, store your tasks and sync changes in real time. <em>Legal basis: performance of a contract.</em></li>
+        <li><strong>To provide the service</strong> — create your account, run workspaces, and store and serve your tasks and content. <em>Legal basis: performance of a contract.</em></li>
         <li><strong>To keep the service secure</strong> — authenticate you, prevent abuse, and investigate incidents. <em>Legal basis: legitimate interests.</em></li>
         <li><strong>To respond to you</strong> — handle support requests and account notices. <em>Legal basis: performance of a contract or legitimate interests.</em></li>
         <li><strong>To meet legal obligations</strong> — retain records where the law requires it. <em>Legal basis: legal obligation.</em></li>

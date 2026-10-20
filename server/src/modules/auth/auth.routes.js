@@ -8,6 +8,7 @@ import { badRequest, unauthorized, conflict } from '../../lib/errors.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { invalidateUserSessions } from '../../lib/sessions.js';
 import { deleteAccount } from '../../lib/accountDeletion.js';
+import { disconnectSession, disconnectUser } from '../../lib/socket.js';
 
 export const authRouter = Router();
 
@@ -56,9 +57,11 @@ authRouter.post('/login', asyncHandler(async (req, res) => {
 }));
 
 authRouter.post('/logout', asyncHandler(async (req, res) => {
+  const sessionId = req.sessionID;
   await new Promise((resolve, reject) =>
     req.session.destroy((err) => (err ? reject(err) : resolve()))
   );
+  disconnectSession(sessionId, { expired: true });
   res.clearCookie('sid');
   res.status(204).end();
 }));
@@ -91,6 +94,7 @@ authRouter.post('/change-password', requireAuth, asyncHandler(async (req, res) =
   await prisma.user.update({ where: { id: req.user.id }, data: { password: hashed } });
   await regenerateSession(req);
   await invalidateUserSessions(req.user.id);
+  disconnectUser(req.user.id);
   req.session.userId = req.user.id;
   res.status(204).end();
 }));
@@ -127,11 +131,14 @@ authRouter.post('/reset-password', asyncHandler(async (req, res) => {
     prisma.passwordResetToken.update({ where: { id: record.id }, data: { usedAt: new Date() } }),
   ]);
   await invalidateUserSessions(record.userId);
+  disconnectUser(record.userId, { expired: true });
   res.status(204).end();
 }));
 
 authRouter.delete('/account', requireAuth, asyncHandler(async (req, res) => {
-  await deleteAccount(req.user.id);
+  const userId = req.user.id;
+  await deleteAccount(userId);
+  disconnectUser(userId, { expired: true });
   req.session.destroy(() => {
     res.clearCookie('sid');
     res.status(204).end();

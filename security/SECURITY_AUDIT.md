@@ -49,7 +49,7 @@ Commands used (all read-only): `curl`, `ss -ltnp`, `docker ps`, `npm audit`, `gr
 - Session auth: `express-session` + `connect-pg-simple` (Postgres), cookie `sid`, httpOnly, SameSite=Lax, 7-day TTL, secure only when `COOKIE_SECURE=true`.
 - Passwords: Argon2id. Reset tokens: 32-byte random, stored SHA-256 hashed, 1h expiry, single-use.
 - Data access: Prisma ORM exclusively (no raw SQL except `SELECT 1`), Zod validation on inputs.
-- Realtime: Socket.IO server initialized; `socket.io-client` is a client dependency but is **not wired** in the client (see P-05).
+- Realtime: Socket.IO server plus a session-authenticated SPA client. Connections are origin-checked, workspace rooms require membership and a non-archived workspace, and session/room authorization is revalidated periodically. Implemented in source after this audit date; not yet deployed (see the realtime batch at the end).
 
 ---
 
@@ -235,7 +235,7 @@ Remediation: define an explicit deletion strategy (reassign or `onDelete: SetNul
 
 ## P. Legal & Marketing Accuracy / Product Claims
 
-**P-05 Realtime claim overstated (Confirmed, Informational/Functional).** `socket.io-client` is a dependency but no `io()`/`.on()` is present in `client/src`; the Socket.IO server is live but the client never connects. Landing/FAQ "live updates"/realtime wording overstates current behavior.
+**P-05 Realtime claim overstated (Confirmed, Informational/Functional — superseded in source).** At audit time `socket.io-client` was a dependency but no `io()`/`.on()` existed in `client/src`; the Socket.IO server was live but the client never connected. The source client is now wired with authenticated, workspace-scoped subscriptions (2026-10-20 realtime batch at the end). The deployed frontend still predates that change.
 
 Other known functional gaps (not vulnerabilities):
 - "Saved Views" has an API but no UI.
@@ -275,7 +275,7 @@ Other known functional gaps (not vulnerabilities):
 | I-01 | Info | Confirmed | Vite `allowedHosts:true` (dev/preview DNS-rebinding surface) | `client/vite.config.js` |
 | I-02 | Info | Confirmed | Container runs as root; `NODE_ENV=development` in compose | `server/Dockerfile`, `docker-compose.yml` |
 | I-03 | Info | Confirmed | Cookie `Secure=false`; socket session hard-codes SameSite=Lax | `app.js:43-45`, `socket.js:17` |
-| I-04 | Info | Confirmed | Marketing/FAQ realtime claims overstated; socket client not wired | `client/src` |
+| I-04 | Info | Confirmed | Marketing/FAQ realtime claims overstated; socket client not wired (fixed in source 2026-10-20, not deployed) | `client/src` |
 | P-05 | Info | Confirmed | Saved Views API without UI; empty `docs/`, `tests/`; README stub | project-wide |
 
 **Verified safe (defense-in-depth positives):**
@@ -493,4 +493,480 @@ Regression tests were executed against the isolated `task_manager_test` database
 - **L-04** registration user-enumeration: genericising the conflict would change the client UX and can be addressed with an email-verification flow; left as-is.
 - **L-06** public `/health/ready`: reveals only up/down; accepted.
 - **ESLint v9**: adding `eslint.config.js` is dev tooling, not security; recommend a separate change once the codebase is lint-clean.
-- Container-root and `NODE_ENV`/`COOKIE_SECURE`/bind-address items require a real deployment to verify, which cannot be done from this host.
+- Container-root remains for a future image rebuild. The `NODE_ENV`, `COOKIE_SECURE` and bind-address items were applied and verified on 2026-10-20 (see below).
+
+## Production configuration deployment — 2026-10-20
+
+**SameSite decision: `Strict` retained.** The invitation flow was tested against the unmodified session middleware with `COOKIE_SECURE=true` and a real session cookie:
+the public invitation link renders without a session (`/auth/me` → 401), and the same-origin `POST /invitations/:token/accept` carrying the `SameSite=Strict` cookie returns 201, creates the membership and sets `acceptedAt`. The proposed `SameSite=Lax` change was therefore dropped; `server/src/lib/session.js` is unchanged.
+
+### Applied changes
+
+| File | Change |
+|---|---|
+| `server/src/server.js` | `const HOST = process.env.HOST \|\| '127.0.0.1'`; `server.listen(PORT, HOST, ...)` |
+| `server/.env.example` | documented `HOST=127.0.0.1` |
+| `server/.env` | `NODE_ENV=production`, `HOST=127.0.0.1`, `COOKIE_SECURE=true`, `CORS_ORIGIN` and `APP_ORIGINS` set to the live HTTPS origin |
+| `server/src/lib/session.js` | **unchanged** (`SameSite=Strict` when `COOKIE_SECURE=true`) |
+
+Backups created before the change (readable, byte-identical; `.env` backup is git-ignored):
+`server/src/server.js.bak-20261019234417`, `server/src/lib/session.js.bak-20261019234417`, `server/.env.bak-20261019234417`, `server/.env.example.bak-20261019234417`.
+
+Restart used the guarded procedure (single listener on :5000, user `ubuntu`, cmdline `node src/server.js`, cwd `server/`): pid 1953908 stopped, pid 2474550 started.
+
+### Live verification (public HTTPS tunnel)
+
+| Check | Result |
+|---|---|
+| API listener | `127.0.0.1:5000` only |
+| Running env | `NODE_ENV=production`, `HOST=127.0.0.1`, `COOKIE_SECURE=true`, `PORT=5000` |
+| App root through tunnel | 200 |
+| Anonymous `GET /auth/me` | 401 |
+| Unsafe request, `Origin: https://evil.example` | **403** |
+| Same-origin unsafe request | passes origin check, reaches auth (401) |
+| Login | 200 |
+| Session cookie | `Secure; HttpOnly; SameSite=Strict; Path=/` |
+| Authenticated `GET /auth/me` | 200 |
+| Logout | 204 |
+| `GET /auth/me` after logout | 401 |
+| Server suite | **61 passed / 7 files** (includes 2 new invitation-acceptance tests) |
+| DB counts | users 5, workspaces 2, projects 4, tasks 27, comments 3, activity 10, invitations 0 |
+| Postgres / Coolify | container and volume intact; no changes |
+
+### Rollback (exact backups from this deployment)
+
+```bash
+TS=20261019234417
+cp -p server/src/server.js.bak-$TS server/src/server.js
+cp -p server/src/lib/session.js.bak-$TS server/src/lib/session.js
+cp -p server/.env.bak-$TS server/.env
+cp -p server/.env.example.bak-$TS server/.env.example
+# then run the guarded restart from server/
+```
+
+### Caveats
+
+- The public hostname is an ephemeral quick tunnel. If it changes, update `CORS_ORIGIN` and `APP_ORIGINS`, or unsafe same-origin requests will be rejected.
+- The API is still a host process; the compose `server` service is not running. The Dockerfile non-root change applies only to a future image build.
+
+---
+
+## API deployment of feature-gap fixes — 2026-10-20 10:40 UTC
+
+**Status: SUCCESS.** API-only restart; frontend, database schema and PostgreSQL were not changed.
+
+- Source baseline: Git `42a4688d38a6ef5614f97ed05770ea077230f710` (working tree unchanged by the deployment; only the running process changed).
+- Files deployed: `lib/access.js`, `modules/projects/project.routes.js`, `modules/reports/report.routes.js`, `modules/tasks/task.routes.js`, `modules/workspaces/workspace.routes.js`.
+- Process: pid 2474550 → pid 2810985, user `ubuntu`, cwd `server/`, `node src/server.js`, bound `127.0.0.1:5000`, `NODE_ENV=production`.
+- Restart method: verified the single listener's pid/cwd/cmdline, `SIGTERM`, waited for the port to free, then the documented `setsid nohup` start with the explicit env values. No other process was touched.
+- Tests before restart: **68/68 passed** (8 files, including the seven feature-gap tests).
+- Live verification after restart (dedicated throwaway accounts, removed afterwards): health live/ready 200; login, session and logout OK; cross-workspace invitation revoke 404; same-workspace revoke 204; member rename 200; member status change 403; foreign lead rejected on create and update 400; valid member lead 200; bulk cross-workspace assignee 400; bulk valid assignee 200; CSV export 200 with scoped rows and `'=1+1` neutralised; non-member export 404. Production row counts unchanged (5 users, 2 workspaces, 4 projects, 27 tasks, 3 comments, 10 activity, 0 invitations).
+- Log after restart: `Server running on port 5000`; no error, exception, connection or denial entries.
+- Frontend asset remained `assets/index-C479joUw.js`; no build was run and `client/dist` was not modified.
+
+### Rollback
+
+Pre-deployment copies are at `/tmp/orbit-deploy-20261020104017/rollback/` and alongside each source file as `*.bak-20261020104017` (git-ignored):
+
+```bash
+cd server
+TS=20261020104017
+for f in src/lib/access.js src/modules/projects/project.routes.js src/modules/reports/report.routes.js src/modules/tasks/task.routes.js src/modules/workspaces/workspace.routes.js; do
+  cp -p "$f.bak-$TS" "$f"
+done
+# guarded restart as above
+```
+
+Rollback was not needed.
+
+---
+
+## Full-stack deployment of Reports page — 2026-10-20 11:42–11:44 UTC
+
+**Status: SUCCESS.** API and frontend deployed; database schema, PostgreSQL and configuration were
+not changed.
+
+### Components and versions
+
+- Source baseline: Git `42a4688d38a6ef5614f97ed05770ea077230f710` with the preserved working-tree
+  changes. No commit, reset or discard was performed.
+- Backend: `server/src/modules/reports/report.routes.js` now adds authenticated, workspace-scoped
+  `GET /reports/overview` (sha256 `1c893a9f…`). The previous route file
+  (sha256 `46cf6cea…`, byte-identical to `git show HEAD`) remains at
+  `server/src/modules/reports/report.routes.js.bak-20261020104017`.
+- Frontend: production build from the current working tree, served by the existing
+  `vite preview` on `0.0.0.0:4173` (pid 1469698, not restarted) behind the existing cloudflared
+  quick tunnel (pid 1469866). The release index is `9235a659…`, referencing
+  `assets/index-DXAHQOPd.js` (`76dc6f75…`, 877,687 bytes) and
+  `assets/index-CTqpK9Ly.css` (`226f9f49…`, 51,201 bytes). `.well-known/security.txt` is preserved
+  (`eebbe4a7…`).
+- The frontend release includes the current Reports page and the other preserved client
+  working-tree changes; these were already covered by the full test/build gate. The backend process
+  already ran the 10:40 feature-gap fixes; this restart loaded only the new overview route in
+  addition to them.
+- All components, not only Reports, are identified here so the release contents are unambiguous.
+
+### Process and verification
+
+- Guarded API restart: single listener verified (`pid 2810985`, cwd `server/`, `node src/server.js`,
+  `127.0.0.1:5000`, production env); `SIGTERM`; waited for port release; restarted with
+  `setsid nohup` and the same explicit production env. New pid **2895301**, bound only to
+  `127.0.0.1:5000`. Preview and tunnel were not restarted.
+- Pre-deploy tests: server **71/71**, client **10/10**; isolated production build succeeded.
+  Bundle contains `/reports`, the Reports page and CSV route; asset paths are root-relative and the
+  API base is `/api/v1`; no production API hostname is baked in.
+- Health after deployment: `/health/live` 200, `/health/ready` 200.
+- Live API verification through public HTTPS: **21/21 checks passed**. Overview matched direct
+  Prisma counts for unfiltered, project (Web App 11), status (DONE 7), priority (LOW 5), combined
+  filters and 7/90-day windows; distributions, trend, project progress and lists were consistent.
+  Invalid `days`/status/priority/project IDs returned 400; cross-workspace project and non-member
+  workspace returned 404; unauthenticated overview and export returned 401. CSV export returned 26
+  rows, 7 DONE rows, header-only for an empty supported filter, and 404 for a non-member workspace.
+  Formula neutralisation remains covered by the passing `feature-gaps.test.js` regression.
+- Real-browser verification (Chrome via CDP on the public origin): login, dashboard, Reports
+  render with 33 SVGs / 3 accessible chart summaries, all four filters updated metrics and charts,
+  empty state and empty-CSV notice appeared, browser-generated CSV contained 26 rows and the
+  expected filename, task drawer opened/closed, project page and logout worked, and `/reports` was
+  protected after logout. No horizontal overflow at 390, 768 or 1440 px.
+- Browser network/JS: no JavaScript exceptions and no failed application asset/API requests during
+  Reports use. Chrome retains two pre-existing/expected log entries: the anonymous `/api/v1/auth/me`
+  401 while the login page probes for a session, and `/favicon.ico` 404 because the app ships no
+  favicon. Neither affects the release bundle.
+- Database after deployment: 5 users, 2 workspaces, 4 projects, 27 tasks, 3 comments, 10 activity
+  events, 0 invitations — unchanged. No migration, seed, PostgreSQL restart, content edit or
+  credential change was performed.
+
+### Rollback (verified copies)
+
+Everything is under `/tmp/orbit-deploy-20261020T1141Z/`:
+
+- `rollback/frontend-dist/` — exact pre-deploy `client/dist` backup (index
+  `3ebd6cbf…`, JS `index-C479joUw.js`, CSS `index-DZ_GyJfc.css`, security.txt).
+- `rollback/report.routes.js` — previous backend route (sha256 `46cf6cea…`).
+- `backend-live/` — snapshot of `server/src` with the previous route restored, plus checksums.
+- `release/` — deployed frontend build, new route copy, server source archive and manifests.
+- `rollback/security-docs.tar.gz` — pre-deployment audit documents.
+
+Frontend rollback (no preview restart needed):
+
+```bash
+rm -rf client/dist
+cp -a /tmp/orbit-deploy-20261020T1141Z/rollback/frontend-dist client/dist
+```
+
+Backend rollback (then guarded restart as above):
+
+```bash
+cp -p /tmp/orbit-deploy-20261020T1141Z/rollback/report.routes.js \
+  server/src/modules/reports/report.routes.js
+```
+
+Rollback was not required. Database data is not part of rollback and must not be reset.
+
+### Remaining risks
+
+- The legacy `/reports/export` route's enum-validation gap is fixed in source (2026-10-20 12:02
+  UTC): unsupported `status`/`priority` values now return a safe `400 VALIDATION_ERROR`, and
+  `workspaceId`/`projectId` are validated and workspace-scoped. The full server suite passes
+  (85/85). **The fix is not deployed**; production still runs the 11:44 build, where
+  `status=CANCELLED` returns 500.
+- The public hostname remains an ephemeral quick tunnel; changing it requires updating
+  `CORS_ORIGIN`/`APP_ORIGINS`.
+- The older hashed assets remain in `client/dist` so already-open tabs and rollback links keep
+  working; they are unreferenced by the new index.
+
+---
+
+# Realtime collaboration hardening — source only (2026-10-20)
+
+Scope: add authenticated, workspace-scoped realtime collaboration to the source tree without
+touching the live API process, database, preview/tunnel or `client/dist`. **Nothing in this batch
+is deployed.** Production remains on the 11:44 frontend and the API process started at 11:44, which
+does not contain these files.
+
+## Threat model addressed
+
+- **Unauthenticated sockets:** the Socket.IO handshake now reuses the same `express-session`
+  middleware as HTTP. Missing, invalid, expired or deleted-user sessions are rejected before
+  `connection`; failures carry only `{ code: 'UNAUTHORIZED' }`.
+- **Cross-origin socket hijacking:** Socket.IO checks `Origin` against `config.allowedOrigins`
+  (the same `CORS_ORIGIN`/`APP_ORIGINS` list used by HTTP). Unknown origins are refused. Requests
+  with no `Origin` still require a valid session cookie, which browsers cannot attach cross-site.
+- **Cross-workspace subscription / IDOR:** `workspace:subscribe` accepts only a UUID, reloads the
+  session, then checks a live `WorkspaceMembership` row and rejects archived workspaces. The client
+  supplies only a workspace id; it cannot assert a user id, role or room name. Supplying another
+  user's id in the handshake has no effect.
+- **Automatic over-subscription:** the previous implementation joined every workspace for the user
+  at connect time. It now joins nothing until `workspace:subscribe` succeeds, and
+  `workspace:unsubscribe` leaves explicitly.
+- **Privilege revocation:** every 60 seconds (`SOCKET_SESSION_CHECK_MS`, floor 1000 ms) each socket
+  reloads its server session and rechecks all joined workspace memberships, leaving rooms whose
+  membership disappeared or whose workspace was archived. Invalid sessions receive
+  `session:expired` and are disconnected. Logout, password change, password reset and account
+  deletion also disconnect the affected session or user immediately; reset/account deletion emit
+  `session:expired` first.
+- **Forged events:** clients cannot publish task events. There is no `task:*` inbound listener; an
+  emitted client event is ignored. Server emitters validate their payload with strict Zod schemas.
+- **Data minimisation:** task broadcasts contain only id, identifier, title, status, priority,
+  projectId, assigneeId, version and updatedAt. They exclude description, user objects and email
+  addresses; change objects contain only changed field names and `from`/`to` values.
+- **Stale cache exposure:** logout clears the React Query cache before clearing the user. A deleted
+  task's query is removed, and remote version changes do not overwrite a field the user is actively
+  editing.
+
+## Verification
+
+| Check | Result |
+|---|---|
+| Server suite (`npm test`) | **85 passed / 10 files** (was 77; +8 realtime) |
+| Client suite (`npm test`) | **13 passed / 6 files** (was 10; +3 realtime provider) |
+| Client production build to isolated `/tmp/orbit-client-build` | success, 789 modules |
+| Unauthenticated / bogus-cookie socket | rejected (`connect_error`) |
+| Disallowed socket `Origin` | rejected; allowed origin connects |
+| Member subscribing to own workspace | `{ ok: true }` |
+| Member subscribing to a foreign workspace | `{ ok: false }` |
+| Client impersonation via handshake `userId` | no privilege; own membership still enforced |
+| Invalid workspace id | `{ ok: false, code: 'INVALID_WORKSPACE' }` |
+| Client-emitted fake `task:created` | no broadcast to any client |
+| Create / title / status / assignee / delete | received only by workspace members, after HTTP 2xx/204 |
+| Failed validation / foreign-workspace mutation | no realtime event |
+| Bulk update | one `tasks:bulk_updated` per affected workspace |
+| Outsider in another workspace | received zero task events |
+| Revoked server session | `session:expired`, then disconnect |
+| Duplicate client listeners after rerender | none; all handlers removed on unmount |
+| Lint | blocked by pre-existing missing ESLint 9 flat configs; not a regression |
+
+No production health probe, API request, database query, process signal, file copy or preview/tunnel
+action was performed as part of this batch. `client/dist` was not written; `git status` still shows
+the pre-existing working-tree changes plus the new realtime files.
+
+## Residual risks / deployment requirements
+
+- The realtime server and client must be deployed together: the deployed frontend never opens a
+  socket, and the deployed server still uses the old auto-join behaviour and incompatible event
+  payloads. Deploying only one side would either show no live updates or expose the old room
+  behaviour.
+- `CORS_ORIGIN`/`APP_ORIGINS` must include every real browser origin (including the current tunnel)
+  or socket handshakes will be refused. They already gate HTTP writes.
+- Socket.IO does not inherit the Express HTTP rate limiter for custom events. An authenticated
+  member could emit repeated `workspace:subscribe` calls and cause database reads. The per-socket
+  authorization interval is bounded, but a dedicated event rate limit is a sensible follow-up.
+- The 60-second revalidation interval means a removed member may receive events for up to a minute
+  before being removed from the room; logout/password/session revocation is immediate.
+- Multi-instance deployments need a shared Socket.IO adapter (for example Redis). The current host
+  runs a single API process, so the in-memory adapter is sufficient today.
+- No production deployment, restart, migration or rollback was performed. The existing Reports
+  export source-only fix also remains undeployed.
+
+---
+
+# Final source security audit — 2026-10-20 (no deployment)
+
+This section supersedes the counts and residual-risk statements in the earlier realtime batch. It
+records a source-only audit of the combined Reports/CSV and Socket.IO work. No production process
+was restarted, no database migration or data change was made, and `client/dist` was not written.
+
+## Findings repaired in source
+
+| Finding | Repair | Regression evidence |
+| --- | --- | --- |
+| `originCheck` trusted any non-cross-site `Sec-Fetch-Site` and `X-Forwarded-Host`; opaque Origins were treated as non-browser clients | Accept only an allowlisted Origin or the actual request Host; reject an unparseable Origin, and do not trust a spoofed same-site header or forwarded host | `hardening.test.js`: unapproved same-site, `Origin: null`/malformed and spoofed forward-host requests return 403 |
+| Removed members and archived workspaces remained in socket rooms until the next interval | `evictWorkspaceMember` / `evictWorkspace` immediately leave the room after membership deletion or archive | `realtime.test.js`: room membership is false synchronously after HTTP revocation/archive |
+| Archived workspaces were still reachable through project/task routes | `getProjectForUser` / `getTaskForUser` reject archived workspace rows as 404 | `feature-gaps.test.js`: project, task, task mutation, project creation and CSV export all return 404 after archive |
+| Bulk update accepted a no-op body, skipped version increments and could emit duplicate or misleading events | Require a mutable field, validate assignee membership across all affected workspaces, increment `version`, group task ids by workspace and emit one event each | `realtime.test.js`: exactly two events for a two-workspace bulk update, no duplicates, both versions +1; `feature-gaps.test.js`: empty and foreign-assignee bodies return 400 |
+| Optimistic concurrency conflict was returned as a generic 500 and was not atomic | Throw `409 VERSION_CONFLICT`; apply `updateMany` with the expected version inside the transaction and fail on `count === 0` | `feature-gaps.test.js`: a write that became stale after the initial read is rejected and leaves the newer title/version intact |
+| CSV formula protection missed leading whitespace | Neutralise a formula sigil after leading whitespace | `feature-gaps.test.js`: `=`, `+`, `-` and `@` payloads are apostrophe-prefixed; invalid/empty/filter cases pass |
+| Client drawer could write stale text after a remote update while a field was focused | Track focus and dirty state; unfocused/unedited fields resynchronise rather than patching old text | Source review; client test suite/build pass |
+| Server-initiated socket disconnect left the UI stale | Revalidate `/auth/me` once and reconnect; expire the session when the revalidation is rejected | `RealtimeProvider.test.jsx`: server disconnect triggers reauthentication, resubscription and no duplicate handler |
+
+## Verification evidence
+
+- Server suite: **92 passed / 10 files** (`npm test`), including 10 realtime tests and 15
+  feature-gap tests. Test databases are isolated via `server/tests/setup.js`; no production data was
+  touched.
+- Client suite: **15 passed / 6 files** (`npm test`).
+- Isolated build: `vite build --outDir /tmp/orbit-client-build-audit`, 789 modules, success. Index
+  `baf27eba…`, JS `754e1455…`, CSS `a5adfaea…`; only the pre-existing chunk-size warning.
+- Lint: both packages still fail before linting because ESLint 9 finds no flat config. This is
+  pre-existing and was not migrated as part of this audit.
+
+## Production-path evidence and limits
+
+- API pid `2895301` started at **11:42:05 UTC** on `127.0.0.1:5000`; the audited source changes are
+  later than that start time, so the running process does not include them.
+- `client/dist/index.html` remains the 11:44 bundle, sha256 `9235a659…`. Its JS bundle contains
+  Reports/export strings but not the realtime event names or `workspace:subscribe`; the deployed
+  frontend has no realtime client.
+- Read-only public probes over the existing tunnel returned index `200`, unauthenticated API
+  `401`, and an anonymous Socket.IO WebSocket upgrade `101` with a valid Engine.IO open packet.
+  This validates the public reverse-proxy/WebSocket path only. It does **not** prove the new
+  authenticated socket authorization, room membership, event delivery or revocation behavior.
+- No production credentials, users, tasks, workspaces, environment values or database rows were
+  used or changed. The preview process, tunnel and API were not restarted.
+
+## Residual risks / deployment prerequisites
+
+- Deploy the server and client together. A client-only release has no server room support; a
+  server-only release leaves the SPA without a socket client.
+- The running API predates the source fixes and must be restarted in a guarded deployment to load
+  them. Keep the existing rollback copies and do not reset the database.
+- Run an authenticated two-account smoke test after deployment: create/update/delete propagation,
+  cross-workspace non-delivery, member removal, workspace archive, session revocation and CSV
+  export. Anonymous handshake success is not a substitute.
+- `CORS_ORIGIN` and `APP_ORIGINS` must include every browser origin. The origin check now relies on
+  the actual Host rather than trusting forwarded headers.
+- Socket custom events still lack a dedicated rate limit, and a multi-instance deployment needs a
+  shared Socket.IO adapter. The current host is a single API process.
+- The ESLint 9 configuration gap remains a release-process blocker.
+
+## Recommendation
+
+**NOT READY as currently deployed at the time of this source audit — superseded by the production
+deployment record below.** The source candidate passed its server/client suites and isolated build,
+and the identified security defects were repaired, but the then-deployed API/frontend did not contain
+the audited changes and the authenticated production path was unverified. The required guarded joint
+deployment, rollback copies and two-account smoke test were completed in the deployment record below.
+
+Deployment checklist used: restart the API only after copying every replaced server source file for
+rollback; build the client and atomically replace `client/dist`; keep the previous dist and server
+copies; run the server/client suites and isolated build again; then perform an authenticated
+two-account smoke test over the public origin. No database migration was part of this release.
+
+---
+
+# Production deployment — 2026-10-20 13:13–13:14 UTC
+
+**Status: SUCCESS.** This supersedes the source-only limitation and recommendation above. The
+audited API and frontend were deployed together without a database migration, seed, schema,
+environment, credential, PostgreSQL, preview or tunnel change.
+
+## Release and process
+
+- Git baseline `42a4688d38a6ef5614f97ed05770ea077230f710`; the preserved uncommitted working tree
+  was not committed, reset or discarded.
+- Old API pid 2895301 was verified as the single `127.0.0.1:5000` listener, sent `SIGTERM`, and the
+  port release was confirmed. New API pid **3044146**, `node src/server.js`, cwd `server/`, bound only
+  to `127.0.0.1:5000`, started at `2026-10-20T13:13:35Z` with the same protected production env.
+- Deployed frontend index `baf27eba…` references JS `assets/index-Blgk-d8m.js` (`754e1455…`,
+  980,984 bytes) and CSS `assets/index-gIwi4Z78.css` (`a5adfaea…`, 51,225 bytes).
+  `.well-known/security.txt` remains `eebbe4a7…`.
+- Preview pid 1469698 and cloudflared pid 1469866 were not restarted. The previous hashed assets
+  remain available for already-open tabs and rollback; the new index references only the new assets.
+
+## Security verification
+
+| Check | Result |
+| --- | --- |
+| Server suite | **92 passed / 10 files** |
+| Client suite | **15 passed / 6 files** |
+| Fresh isolated build | 789 modules; success; chunk-size warning only |
+| API health live/ready | 200 / 200 |
+| Public index, JS, CSS, security.txt | 200 / 200 / 200 / 200 |
+| Unauthenticated protected API | 401 |
+| Cross-site HTTP mutation | 403 |
+| Unapproved socket Origin | rejected |
+| Foreign-workspace socket subscription | `{ ok: false }` |
+| Archived workspace subscription | `{ ok: false }` |
+| Logout session revocation | `session:expired`, socket disconnected |
+| Removed member | immediate room eviction; no further events; resubscribe denied |
+| Archived project/task/export | 404 |
+| Invalid Reports/CSV status | 400 `VALIDATION_ERROR` |
+| CSV formula neutralisation | `'=1+1` present |
+| Browser realtime client | WebSocket opened; `workspace:subscribe` observed |
+| Browser JS/network | no exceptions or unexpected failures |
+
+The two-account smoke test passed 31/31 checks and covered create/update/delete propagation, bulk
+event uniqueness and version increments, cross-workspace isolation, origin rejection, logout/expiry,
+re-login and immediate member-removal eviction. A separate archive test passed 12/12 checks. The
+existing `alice@example.com` account plus temporary workspace/accounts were used; every temporary
+row was deleted, and the database returned to **5 users, 2 workspaces, 27 tasks, 0 invitations**.
+
+Chrome on the public origin loaded and logged into the new bundle, rendered dashboard and Reports,
+retained the cookie session, opened the realtime WebSocket and subscribed. The intentional anonymous
+`/auth/me` 401 session probe was the only excluded console noise; there were no JavaScript exceptions
+or unexpected failed application requests.
+
+## Rollback evidence
+
+`/tmp/orbit-deploy-20261020T1313Z/` contains:
+
+- `rollback/server-src/` — exact pre-deploy backend source snapshot.
+- `rollback/api-env.nul` — protected mode-600 environment snapshot; never print or publish it.
+- `rollback/frontend-dist/` — exact pre-deploy frontend (index `3ebd6cbf…`, JS
+  `index-C479joUw.js`, CSS `index-DZ_GyJfc.css`, security.txt).
+- `release/` — candidate server archive, deployed frontend and manifests.
+- Deployment logs and evidence: `preflight.txt`, `api-restart.txt`, `frontend-publish.txt`,
+  `smoke.txt`, `archive-smoke.txt`, `ui-smoke.txt`.
+
+Rollback was not required. Restore the old frontend files over `client/dist` without restarting
+preview; restore the old backend source (candidate retained in `release/server-src.tar.gz`) and
+perform the guarded restart with the protected env. Database rollback is neither needed nor
+permitted.
+
+## Remaining risks
+
+- Socket custom events still lack a dedicated rate limit, and a multi-instance deployment needs a
+  shared Socket.IO adapter. The current deployment is a single API process.
+- The 60-second revalidation interval remains a backstop; explicit logout/removal/archive paths are
+  immediate and were verified.
+- The public hostname is still an ephemeral quick tunnel; changing it requires updating
+  `CORS_ORIGIN`/`APP_ORIGINS`.
+- ESLint 9 flat config is still missing in both packages; lint remains a release-process blocker but
+  did not affect this runtime deployment.
+
+
+---
+
+# Notification, watcher and mention batch — 2026-10-20 (source-only)
+
+**Status: implemented and verified in source; NOT deployed.** No production process, frontend,
+database row, schema, migration, environment value, tunnel or storage was changed. The running API
+and frontend remain the 13:13 UTC release. No database migration is required for this batch because
+the existing `TaskWatcher`, `Notification` and `NotificationPreference` models already support it.
+
+## Security properties
+
+- **Tenant-scoped watchers:** `GET/POST/DELETE /tasks/:taskId/watch*` call `getTaskForUser` before
+  reading or changing state, so non-members receive `404` and archived workspaces stay inaccessible.
+  Task detail returns only the caller's watcher row rather than the full watcher list.
+- **Mention authorisation:** mention tokens are untrusted input. The server extracts UUIDs, then
+  resolves them against `WorkspaceMembership` for the task's workspace before creating any
+  notification. Valid tokens are rewritten to the member's current display name, preventing a
+  spoofed label; a forged token for an outsider is reduced to plain text and never notified.
+- **Recipient minimisation:** comment authors never notify themselves; mentioned users receive a
+  mention instead of a duplicate watcher notification; only current workspace members who watch the
+  task, plus validated mentions, receive comment alerts. Preferences are checked server-side by
+  `createNotification`.
+- **Removed-member cleanup:** removing a workspace member deletes their watcher rows for that
+  workspace in the same transaction as the membership. Comment delivery also re-checks current
+  membership, so a stale watcher row cannot disclose new comments to a removed member.
+- **Notification ownership:** list, read and read-all remain scoped to `req.user.id`; marking another
+  user's notification read returns `404`. Regression tests cover this IDOR case.
+- **No HTML injection:** mention bodies are stored as plain text and rendered through React text
+  nodes (`MentionText`); nothing uses `dangerouslySetInnerHTML`. Notification bodies are plain text.
+- **Bounded input:** comment bodies keep the existing 5,000-character limit and the general API rate
+  limiter remains in force. Watcher writes are idempotent (`createMany`/`upsert`), and mention
+  extraction de-duplicates UUIDs.
+
+## Verification
+
+- Server suite: **103 passed / 11 files**, including 10 new watcher/mention/notification tests and a
+  `notification:new` user-room delivery test in the realtime suite.
+- Client suite: **24 passed / 8 files**, including mention parsing/rendering/autocomplete and
+  notification-bell interaction tests.
+- Fresh isolated production build to `/tmp/orbit-notifications-build`: **792 modules**, success;
+  existing chunk-size warning only. `client/dist` was not written.
+- `npm run lint` remains blocked by the pre-existing missing ESLint 9 flat configs in both packages;
+  this is not a regression from this batch. No repository-wide lint migration was attempted.
+
+## Residual risks
+
+- No email/push transport or scheduler exists, so `task.dueSoon` and `task.overdue` preferences still
+  have no producer. This batch intentionally does not fabricate a delivery channel.
+- Bulk assignment can fan out one notification per affected task (up to the existing 200-id limit).
+  This is acceptable for the current single-process deployment but should be grouped or rate-limited
+  before very large bulk operations.
+- Notification lists remain capped at 50 newest items with no pagination or retention job. A future
+  retention policy should be defined before notification volume grows.
+- Multi-instance deployments still require a shared Socket.IO adapter; notification user rooms are
+  currently local to the single API process.

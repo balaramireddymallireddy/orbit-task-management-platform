@@ -121,6 +121,7 @@ export default function Sidebar({ open, onClose, mobile = false }) {
 
       <nav className="mt-4 flex-1 space-y-0.5 overflow-y-auto px-3 pb-4 no-scrollbar">
         <NavLink to="/" end className={linkClass} onClick={mobile ? onClose : undefined}><Icon name="home" className="h-4 w-4" /> Dashboard</NavLink>
+        <NavLink to="/reports" className={linkClass} onClick={mobile ? onClose : undefined}><Icon name="chart" className="h-4 w-4" /> Reports</NavLink>
         <NavLink to="/my-tasks" className={linkClass} onClick={mobile ? onClose : undefined}><Icon name="check-square" className="h-4 w-4" /> My Tasks</NavLink>
         <NavLink to="/search" className={linkClass} onClick={mobile ? onClose : undefined}><Icon name="search" className="h-4 w-4" /> Search</NavLink>
 

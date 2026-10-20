@@ -10,9 +10,10 @@ if (process.env.AUTH_BYPASS_EMAIL) {
 }
 
 const PORT = process.env.PORT || 5000;
+const HOST = process.env.HOST || '127.0.0.1';
 const server = http.createServer(app);
 initSocket(server);
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   console.log(`Server running on port ${PORT}`);
 });

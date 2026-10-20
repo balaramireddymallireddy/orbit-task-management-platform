@@ -33,6 +33,38 @@ describe('cross-site request protection (L-02 regression)', () => {
     expect(res.status).toBe(403);
   });
 
+  it('blocks an unapproved Origin even when Sec-Fetch-Site claims same-site', async () => {
+    const res = await request(app)
+      .post('/api/v1/workspaces')
+      .set('Origin', 'https://evil.example')
+      .set('Sec-Fetch-Site', 'same-site')
+      .send({ name: 'X' });
+    expect(res.status).toBe(403);
+  });
+
+  it('rejects an opaque or malformed Origin instead of treating it as a non-browser client', async () => {
+    const opaque = await request(app)
+      .post('/api/v1/workspaces')
+      .set('Origin', 'null')
+      .send({ name: 'X' });
+    expect(opaque.status).toBe(403);
+
+    const malformed = await request(app)
+      .post('/api/v1/workspaces')
+      .set('Origin', 'not a url')
+      .send({ name: 'X' });
+    expect(malformed.status).toBe(403);
+  });
+
+  it('does not trust a spoofed X-Forwarded-Host to approve an Origin', async () => {
+    const res = await request(app)
+      .post('/api/v1/workspaces')
+      .set('Origin', 'https://evil.example')
+      .set('X-Forwarded-Host', 'evil.example')
+      .send({ name: 'X' });
+    expect(res.status).toBe(403);
+  });
+
   it('allows a configured Origin (reaches auth, not blocked)', async () => {
     const res = await request(app)
       .post('/api/v1/workspaces')
@@ -84,6 +116,78 @@ describe('public invitation endpoint does not disclose the invitee email (L-01 r
     expect(res.body.invitation.email.endsWith('@test.dev')).toBe(true);
     expect(res.body.invitation.role).toBe('MEMBER');
     expect(res.body.invitation.workspace.name).toBe('Inv WS');
+  });
+});
+
+describe('invitation acceptance still works with SameSite=Lax (regression)', () => {
+  it('lets the invited user accept and join the workspace', async () => {
+    const ownerEmail = `ia_o_${rnd()}@test.dev`;
+    const inviteeEmail = `ia_i_${rnd()}@test.dev`;
+    emails.push(ownerEmail, inviteeEmail);
+    const owner = request.agent(app);
+    const ownerReg = await owner.post('/api/v1/auth/register').send({ name: 'Owner', email: ownerEmail, password: pw });
+    const ws = (await owner.post('/api/v1/workspaces').send({ name: 'IA WS' })).body.workspace;
+    const token = crypto.randomBytes(24).toString('hex');
+    await prisma.workspaceInvitation.create({
+      data: {
+        workspaceId: ws.id,
+        email: inviteeEmail,
+        role: 'MEMBER',
+        token,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        inviterId: ownerReg.body.user.id,
+      },
+    });
+
+    const invitee = request.agent(app);
+    const inviteeReg = await invitee.post('/api/v1/auth/register').send({ name: 'Invitee', email: inviteeEmail, password: pw });
+    const inviteeId = inviteeReg.body.user.id;
+
+    const res = await invitee.post(`/api/v1/invitations/${token}/accept`);
+    expect(res.status).toBe(201);
+    expect(res.body.workspace.id).toBe(ws.id);
+    expect(res.body.workspace.role).toBe('MEMBER');
+
+    const membership = await prisma.workspaceMembership.findUnique({
+      where: { workspaceId_userId: { workspaceId: ws.id, userId: inviteeId } },
+    });
+    expect(membership).not.toBeNull();
+    expect(membership.role).toBe('MEMBER');
+    const accepted = await prisma.workspaceInvitation.findUnique({ where: { token } });
+    expect(accepted.acceptedAt).not.toBeNull();
+  });
+
+  it('rejects acceptance by a different email and requires authentication', async () => {
+    const ownerEmail = `ia2_o_${rnd()}@test.dev`;
+    const otherEmail = `ia2_x_${rnd()}@test.dev`;
+    emails.push(ownerEmail, otherEmail);
+    const owner = request.agent(app);
+    const ownerReg = await owner.post('/api/v1/auth/register').send({ name: 'Owner', email: ownerEmail, password: pw });
+    const ws = (await owner.post('/api/v1/workspaces').send({ name: 'IA2 WS' })).body.workspace;
+    const token = crypto.randomBytes(24).toString('hex');
+    await prisma.workspaceInvitation.create({
+      data: {
+        workspaceId: ws.id,
+        email: `someone_else_${rnd()}@test.dev`,
+        role: 'MEMBER',
+        token,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        inviterId: ownerReg.body.user.id,
+      },
+    });
+
+    expect((await request(app).post(`/api/v1/invitations/${token}/accept`)).status).toBe(401);
+
+    const other = request.agent(app);
+    const otherReg = await other.post('/api/v1/auth/register').send({ name: 'Other', email: otherEmail, password: pw });
+    const res = await other.post(`/api/v1/invitations/${token}/accept`);
+    expect(res.status).toBe(400);
+    const membership = await prisma.workspaceMembership.findUnique({
+      where: { workspaceId_userId: { workspaceId: ws.id, userId: otherReg.body.user.id } },
+    });
+    expect(membership).toBeNull();
+    const invitation = await prisma.workspaceInvitation.findUnique({ where: { token } });
+    expect(invitation.acceptedAt).toBeNull();
   });
 });
 

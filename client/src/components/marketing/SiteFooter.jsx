@@ -39,6 +39,7 @@ export default function SiteFooter() {
               <li><Link to="/acceptable-use" className={colLink}>Acceptable Use</Link></li>
               <li><Link to="/dpa" className={colLink}>Data Processing (DPA)</Link></li>
               <li><Link to="/cookies" className={colLink}>Cookie Policy</Link></li>
+              <li><Link to="/accessibility" className={colLink}>Accessibility</Link></li>
             </ul>
           </nav>
 

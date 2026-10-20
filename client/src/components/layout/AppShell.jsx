@@ -28,11 +28,17 @@ function ShellInner() {
 
   return (
     <div className="flex h-[100dvh] overflow-hidden">
+      <a
+        href="#main-content"
+        className="sr-only z-50 rounded-lg bg-brand-600 px-3 py-2 text-sm font-medium text-white focus:not-sr-only focus:absolute focus:left-3 focus:top-3"
+      >
+        Skip to main content
+      </a>
       <Sidebar open={sidebarOpen} />
       {mobileNav && <Sidebar mobile onClose={() => setMobileNav(false)} />}
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar onOpenMobileNav={() => setMobileNav(true)} onSearch={() => setPaletteOpen(true)} />
-        <main className="min-w-0 flex-1 overflow-y-auto pb-16 lg:pb-0">
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto pb-16 lg:pb-0">
           <Outlet />
         </main>
       </div>

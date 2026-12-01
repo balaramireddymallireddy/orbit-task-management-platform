@@ -17,7 +17,7 @@ export default function WorkspaceSettingsPage() {
   const [name, setName] = useState(current?.name || '');
   const [confirmDelete, setConfirmDelete] = useState(null);
 
-  useEffect(() => { setName(current?.name || ''); }, [current?.id]);
+  useEffect(() => { setName(current?.name || ''); }, [current?.id, current?.name]);
 
   const saveWorkspace = useMutation({
     mutationFn: () => api.patch(`/workspaces/${current.id}`, { name }),

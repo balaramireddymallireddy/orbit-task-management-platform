@@ -62,4 +62,29 @@ describe('configuration fails closed (H-02 regression)', () => {
     expect(config.sessionSecret).toBe(VALID);
     expect(config.isProduction).toBe(false);
   });
+
+  it('defaults to a restrictive localhost origin when CORS_ORIGIN is missing', () => {
+    process.env.SESSION_SECRET = VALID;
+    process.env.DATABASE_URL = 'postgresql://x:y@localhost:5432/z';
+    delete process.env.CORS_ORIGIN;
+    delete process.env.APP_ORIGINS;
+    const config = loadConfig();
+    expect(config.corsOrigin).toEqual(['http://localhost:5173']);
+    expect(config.allowedOrigins).toEqual(['http://localhost:5173']);
+    expect(config.allowedOrigins).not.toContain('*');
+  });
+
+  it('merges CORS_ORIGIN and APP_ORIGINS into an exact-match allowlist', () => {
+    process.env.SESSION_SECRET = VALID;
+    process.env.DATABASE_URL = 'postgresql://x:y@localhost:5432/z';
+    process.env.CORS_ORIGIN = 'https://app.example.com, http://localhost:5173';
+    process.env.APP_ORIGINS = 'https://app.example.com, https://admin.example.com';
+    const config = loadConfig();
+    expect(config.allowedOrigins).toEqual([
+      'https://app.example.com',
+      'http://localhost:5173',
+      'https://admin.example.com',
+    ]);
+    expect(config.allowedOrigins).not.toContain('*');
+  });
 });

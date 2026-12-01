@@ -26,7 +26,7 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'same-site' } }));
 app.use(cors({
-  origin: config.corsOrigin,
+  origin: config.allowedOrigins,
   credentials: true,
 }));
 app.use(express.json({ limit: '256kb' }));

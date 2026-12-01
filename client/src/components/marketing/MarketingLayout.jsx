@@ -1,6 +1,6 @@
 import SiteHeader from './SiteHeader.jsx';
 import SiteFooter from './SiteFooter.jsx';
-import CookieNotice from './CookieNotice.jsx';
+import ConsentBanner from './ConsentBanner.jsx';
 
 export default function MarketingLayout({ children }) {
   return (
@@ -8,7 +8,7 @@ export default function MarketingLayout({ children }) {
       <SiteHeader />
       <main className="flex-1">{children}</main>
       <SiteFooter />
-      <CookieNotice />
+      <ConsentBanner />
     </div>
   );
 }

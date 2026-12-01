@@ -4,7 +4,7 @@ import Button from '../ui/Button.jsx';
 
 const KEY = 'orbit.cookieNotice.dismissed';
 
-export default function CookieNotice() {
+export default function ConsentBanner() {
   const [show, setShow] = useState(false);
 
   useEffect(() => {
